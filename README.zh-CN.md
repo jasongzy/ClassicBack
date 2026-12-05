@@ -1,6 +1,6 @@
 <h1 align="center">经典返回</h1>
 
-[English Doc](README.md)
+[English](README.md) | 简体中文
 
 为作用域内的应用恢复经典返回手势（关闭预测性返回）。
 
