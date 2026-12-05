@@ -30,7 +30,6 @@ jobs:
       - uses: android-actions/setup-android@v3
         with:
           packages: "platforms;android-37.2 build-tools;37.0.0"
-      - run: chmod +x gradlew
       - name: Test, lint, and build
         run: ./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
       - uses: actions/upload-artifact@v7
@@ -61,7 +60,6 @@ jobs:
       - uses: android-actions/setup-android@v3
         with:
           packages: "platforms;android-37.2 build-tools;37.0.0"
-      - run: chmod +x gradlew
       - name: Validate release configuration
         shell: bash
         run: |
