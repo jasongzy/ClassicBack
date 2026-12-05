@@ -34,6 +34,19 @@ class ModuleMainTest {
     }
 
     @Test
+    fun adaptsOnlyTheRegisteredNavigationOwnerOfASharedCallback() {
+        val input = navigationInput()
+        val callback = SharedCallback(1, input)
+        input.e = callback
+        val replacement = requireNotNull(classicNavigationCallback(callback))
+        assertFalse(replacement is OnBackAnimationCallback)
+        replacement.onBackInvoked()
+        assertEquals(1, input.a.completed)
+        assertNull(classicNavigationCallback(SharedCallback(1, input)))
+        assertNull(classicNavigationCallback(SharedCallback(0, Any())))
+    }
+
+    @Test
     fun preservesUnknownCallbacksAndMismatchedOwners() {
         assertNull(classicNavigationCallback(OnBackInvokedCallback {}))
         assertNull(classicNavigationCallback(object : OnBackAnimationCallback {
@@ -105,6 +118,12 @@ class ModuleMainTest {
         override fun onBackStarted(backEvent: BackEvent) { a.a.previews++ }
         override fun onBackProgressed(backEvent: BackEvent) { a.a.previews++ }
         override fun onBackCancelled() { a.a.previews++ }
+    }
+
+    private class SharedCallback(val kind: Int, val owner: Any) : OnBackAnimationCallback {
+        override fun onBackInvoked() {
+            if (kind == 1) (owner as NavigationInput).a.completed++
+        }
     }
 
     private class MergedNavigationInput(val c: OnBackInvokedDispatcher, val d: Int) : NavigationInputBase() {

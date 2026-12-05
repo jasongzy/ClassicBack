@@ -2,7 +2,9 @@ package com.jasongzy.classicback
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.os.Build
 import android.util.Log
+import android.window.OnBackAnimationCallback
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import io.github.libxposed.api.XposedInterface.ExceptionMode
@@ -56,8 +58,8 @@ class ModuleMain : XposedModule() {
                 if (args == null) chain.proceed() else chain.proceed(args)
             }
             handles += hook(register).setExceptionMode(ExceptionMode.PROTECTIVE).intercept { chain ->
-                if (!enabled) return@intercept chain.proceed()
-                val callback = chain.args[0] as OnBackInvokedCallback
+                if (!enabled || Build.VERSION.SDK_INT < 34) return@intercept chain.proceed()
+                val callback = chain.args[0] as? OnBackAnimationCallback ?: return@intercept chain.proceed()
                 val replacement = synchronized(callbacks) {
                     callbacks[callback]?.get() ?: (classicNavigationCallback(callback) ?: classicFlutterCallback(callback))
                         ?.also { callbacks[callback] = WeakReference(it) }
@@ -91,35 +93,48 @@ internal fun classicCallbackInfoArgs(args: List<Any?>): Array<Any?>? {
 }
 
 internal fun classicNavigationCallback(callback: OnBackInvokedCallback): OnBackInvokedCallback? {
-    if (callback.javaClass.interfaces.none { it.name == "android.window.OnBackAnimationCallback" }) return null
     // shortcut: match the verified NavigationEvent input layout; extend after validating new layouts.
-    val captured = callback.javaClass.declaredFields.singleOrNull { !Modifier.isStatic(it.modifiers) } ?: return null
-    val input = captured.type
-    if ((!Modifier.isAbstract(input.modifiers) && !Modifier.isFinal(input.modifiers)) ||
-        input.classLoader !== callback.javaClass.classLoader ||
-        input.declaredConstructors.none {
-            it.parameterTypes.contentEquals(arrayOf(OnBackInvokedDispatcher::class.java, Int::class.javaPrimitiveType))
-        }) return null
-    val fields = input.declaredFields.filter { !Modifier.isStatic(it.modifiers) }
-    if (fields.size != 4 || fields.map { it.type }.toSet() != setOf(
-            OnBackInvokedDispatcher::class.java, Int::class.javaPrimitiveType,
-            OnBackInvokedCallback::class.java, Boolean::class.javaPrimitiveType,
-        )) return null
-    val base = input.superclass ?: return null
-    val baseFields = base.declaredFields.filter { !Modifier.isStatic(it.modifiers) }
-    if (!Modifier.isAbstract(base.modifiers) || base.superclass != Any::class.java || baseFields.size != 2 ||
-        baseFields.count { it.type == Boolean::class.javaPrimitiveType } != 1 ||
-        baseFields.none { !it.type.isPrimitive && it.type.classLoader === input.classLoader }) return null
+    val captures = callback.javaClass.declaredFields.filter { !Modifier.isStatic(it.modifiers) }
+    val captured = when {
+        captures.size == 1 -> captures.single()
+        captures.size == 2 && captures.any { it.type == Int::class.javaPrimitiveType } ->
+            captures.singleOrNull { it.type == Any::class.java }
+        else -> null
+    } ?: return null
     val owner = captured.apply { isAccessible = true }.get(callback) ?: return null
-    val registered = fields.single { it.type == OnBackInvokedCallback::class.java }
-    if (registered.apply { isAccessible = true }.get(owner) !== callback) return null
+    // R8 can share a callback class across owners, erasing the captured input to Object.
+    val matches = if (captures.size == 2) {
+        ownsNavigationCallback(owner.javaClass, owner, callback) ||
+            owner.javaClass.superclass?.let { ownsNavigationCallback(it, owner, callback) } == true
+    } else ownsNavigationCallback(captured.type, owner, callback)
+    if (!matches) return null
     // NavigationEvent synthesizes the start state when completion arrives without a predictive gesture.
     return OnBackInvokedCallback { callback.onBackInvoked() }
 }
 
+private fun ownsNavigationCallback(input: Class<*>, owner: Any, callback: OnBackInvokedCallback): Boolean {
+    if ((!Modifier.isAbstract(input.modifiers) && !Modifier.isFinal(input.modifiers)) ||
+        input.classLoader !== callback.javaClass.classLoader ||
+        input.declaredConstructors.none {
+            it.parameterTypes.contentEquals(arrayOf(OnBackInvokedDispatcher::class.java, Int::class.javaPrimitiveType))
+        }) return false
+    val fields = input.declaredFields.filter { !Modifier.isStatic(it.modifiers) }
+    if (fields.size != 4 || fields.map { it.type }.toSet() != setOf(
+            OnBackInvokedDispatcher::class.java, Int::class.javaPrimitiveType,
+            OnBackInvokedCallback::class.java, Boolean::class.javaPrimitiveType,
+        )) return false
+    val base = input.superclass ?: return false
+    val baseFields = base.declaredFields.filter { !Modifier.isStatic(it.modifiers) }
+    if (!Modifier.isAbstract(base.modifiers) || base.superclass != Any::class.java || baseFields.size != 2 ||
+        baseFields.count { it.type == Boolean::class.javaPrimitiveType } != 1 ||
+        baseFields.none { !it.type.isPrimitive && it.type.classLoader === input.classLoader }) return false
+    val registered = fields.single { it.type == OnBackInvokedCallback::class.java }
+    return registered.apply { isAccessible = true }.get(owner) === callback
+}
+
 @Suppress("DEPRECATION")
 private fun classicFlutterCallback(callback: OnBackInvokedCallback): OnBackInvokedCallback? {
-    // Flutter's predictive callback needs gesture state, so use its verified legacy entry.
+    // FlutterActivity exposes ordinary back navigation through its onBackPressed override.
     val owner = callback.javaClass.declaredFields.filter {
         !Modifier.isStatic(it.modifiers) &&
             (it.type == Any::class.java || Activity::class.java.isAssignableFrom(it.type))
@@ -130,8 +145,7 @@ private fun classicFlutterCallback(callback: OnBackInvokedCallback): OnBackInvok
         !Modifier.isStatic(it.modifiers) && it.type == OnBackInvokedCallback::class.java
     } ?: return null
     if (field.apply { isAccessible = true }.get(owner) !== callback) return null
-    val reference = WeakReference(owner)
-    return OnBackInvokedCallback { reference.get()?.onBackPressed() }
+    return OnBackInvokedCallback { owner.onBackPressed() }
 }
 
 internal fun hasFlutterDelegate(host: Class<*>): Boolean {
