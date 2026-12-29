@@ -47,6 +47,26 @@ class ModuleMainTest {
     }
 
     @Test
+    fun adaptsOnlyBackPressedCallbacksBoundToOneDispatcher() {
+        var completed = 0
+        val owner = BackPressedDispatcher(navigationInput().c, Runnable { completed++ })
+        val preview: (BackEvent) -> Unit = { owner.preview() }
+        val complete = { owner.onBackPressed() }
+        val callback = BackPressedCallback(preview, preview, complete) { owner.preview() }
+        owner.callback = callback
+        val replacement = requireNotNull(classicNavigationCallback(callback))
+        assertFalse(replacement is OnBackAnimationCallback)
+        replacement.onBackInvoked()
+        assertEquals(1, completed)
+
+        val other = BackPressedDispatcher(owner.dispatcher, owner.fallback)
+        val mixed = BackPressedCallback(preview, preview, complete) { other.preview() }
+        owner.callback = mixed
+        assertNull(classicNavigationCallback(callback))
+        assertNull(classicNavigationCallback(mixed))
+    }
+
+    @Test
     fun preservesUnknownCallbacksAndMismatchedOwners() {
         assertNull(classicNavigationCallback(OnBackInvokedCallback {}))
         assertNull(classicNavigationCallback(object : OnBackAnimationCallback {
@@ -124,6 +144,25 @@ class ModuleMainTest {
         override fun onBackInvoked() {
             if (kind == 1) (owner as NavigationInput).a.completed++
         }
+    }
+
+    private class BackPressedDispatcher(val dispatcher: OnBackInvokedDispatcher, val fallback: Runnable) {
+        val stack = ArrayDeque<Runnable>()
+        var callback: OnBackInvokedCallback? = null
+        fun onBackPressed() = (stack.lastOrNull() ?: fallback).run()
+        fun preview(): Unit = error("Unexpected preview")
+    }
+
+    private class BackPressedCallback(
+        val start: (BackEvent) -> Unit,
+        val progress: (BackEvent) -> Unit,
+        val complete: () -> Unit,
+        val cancel: () -> Unit,
+    ) : OnBackAnimationCallback {
+        override fun onBackInvoked() = complete()
+        override fun onBackStarted(backEvent: BackEvent) = start(backEvent)
+        override fun onBackProgressed(backEvent: BackEvent) = progress(backEvent)
+        override fun onBackCancelled() = cancel()
     }
 
     private class MergedNavigationInput(val c: OnBackInvokedDispatcher, val d: Int) : NavigationInputBase() {

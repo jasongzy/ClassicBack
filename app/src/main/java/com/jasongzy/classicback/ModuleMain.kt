@@ -12,6 +12,7 @@ import io.github.libxposed.api.XposedInterface.HookHandle
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface.ModuleLoadedParam
 import java.lang.ref.WeakReference
+import java.lang.reflect.Field
 import java.lang.reflect.Modifier
 import java.util.WeakHashMap
 
@@ -93,23 +94,50 @@ internal fun classicCallbackInfoArgs(args: List<Any?>): Array<Any?>? {
 }
 
 internal fun classicNavigationCallback(callback: OnBackInvokedCallback): OnBackInvokedCallback? {
-    // shortcut: match the verified NavigationEvent input layout; extend after validating new layouts.
     val captures = callback.javaClass.declaredFields.filter { !Modifier.isStatic(it.modifiers) }
+    val matches = when (captures.size) {
+        4 -> isBackPressedCallback(callback, captures)
+        else -> isNavigationEventCallback(callback, captures)
+    }
+    if (!matches) return null
+    // Both AndroidX dispatchers support completion without a predictive gesture.
+    return OnBackInvokedCallback { callback.onBackInvoked() }
+}
+
+private fun isBackPressedCallback(callback: OnBackInvokedCallback, captures: List<Field>): Boolean {
+    // Older AndroidX Activity captures two event handlers and two no-argument handlers.
+    val types = captures.groupingBy { it.type }.eachCount()
+    if (types.size != 2 || types.any { (type, count) -> count != 2 || !type.isInterface }) return false
+    val owners = captures.map { field ->
+        val handler = field.apply { isAccessible = true }.get(callback) ?: return false
+        val receiver = handler.javaClass.declaredFields.singleOrNull {
+            !Modifier.isStatic(it.modifiers) && !it.type.isPrimitive
+        } ?: return false
+        receiver.apply { isAccessible = true }.get(handler) ?: return false
+    }
+    val owner = owners.first()
+    if (owners.any { it !== owner } || owner.javaClass.classLoader !== callback.javaClass.classLoader) return false
+    val fields = owner.javaClass.declaredFields.filter { !Modifier.isStatic(it.modifiers) }
+    if (fields.none { List::class.java.isAssignableFrom(it.type) } ||
+        fields.none { it.type == Runnable::class.java } ||
+        fields.none { it.type == OnBackInvokedDispatcher::class.java }) return false
+    val registered = fields.singleOrNull { it.type == OnBackInvokedCallback::class.java } ?: return false
+    return registered.apply { isAccessible = true }.get(owner) === callback
+}
+
+private fun isNavigationEventCallback(callback: OnBackInvokedCallback, captures: List<Field>): Boolean {
     val captured = when {
         captures.size == 1 -> captures.single()
         captures.size == 2 && captures.any { it.type == Int::class.javaPrimitiveType } ->
             captures.singleOrNull { it.type == Any::class.java }
         else -> null
-    } ?: return null
-    val owner = captured.apply { isAccessible = true }.get(callback) ?: return null
+    } ?: return false
+    val owner = captured.apply { isAccessible = true }.get(callback) ?: return false
     // R8 can share a callback class across owners, erasing the captured input to Object.
-    val matches = if (captures.size == 2) {
+    return if (captures.size == 2) {
         ownsNavigationCallback(owner.javaClass, owner, callback) ||
             owner.javaClass.superclass?.let { ownsNavigationCallback(it, owner, callback) } == true
     } else ownsNavigationCallback(captured.type, owner, callback)
-    if (!matches) return null
-    // NavigationEvent synthesizes the start state when completion arrives without a predictive gesture.
-    return OnBackInvokedCallback { callback.onBackInvoked() }
 }
 
 private fun ownsNavigationCallback(input: Class<*>, owner: Any, callback: OnBackInvokedCallback): Boolean {
